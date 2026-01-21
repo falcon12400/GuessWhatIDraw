@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <title>Draw</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    canvas { border: 1px solid #ccc; display: block; margin: 20px auto; }
+    .hint { text-align: center; color: #666; }
+    .toolbar { text-align: center; margin-top: 12px; }
+    .btn { padding: 6px 12px; border: 1px solid #aaa; background: #f5f5f5; cursor: pointer; }
+    .links { text-align: center; margin-top: 8px; }
+  </style>
+</head>
+<body>
+<div class="toolbar"><button id="clear" class="btn" type="button">清除</button></div>
+<div class="links"><a href="gallery.html">瀏覽儲存的圖片</a></div>
+<canvas id="c" width="800" height="500"></canvas>
+<div class="hint">在此頁畫畫，另一頁即時顯示</div>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js";
+  import { getDatabase, ref as dbRef, push, set, onValue } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-database.js";
+
+  // TODO: 換成你的 Firebase config
+  const firebaseConfig = {
+    apiKey: "YOUR_API_KEY",
+    authDomain: "YOUR_PROJECT.firebaseapp.com",
+    databaseURL: "https://smartfunyearendparty-default-rtdb.firebaseio.com",
+    projectId: "YOUR_PROJECT",
+    storageBucket: "YOUR_PROJECT.appspot.com",
+    messagingSenderId: "YOUR_SENDER_ID",
+    appId: "YOUR_APP_ID"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getDatabase(app);
+
+  const clearBtn = document.getElementById("clear");
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  let drawing = false;
+  let clearInitialized = false;
+  let currentStrokes = [];
+  const STORAGE_KEY = "year_end_party_drawings";
+
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const formatTimestamp = (ts) => {
+    const d = new Date(ts);
+    const yyyy = d.getFullYear();
+    const mm = pad2(d.getMonth() + 1);
+    const dd = pad2(d.getDate());
+    const hh = pad2(d.getHours());
+    const mi = pad2(d.getMinutes());
+    const ss = pad2(d.getSeconds());
+    return `${yyyy}-${mm}-${dd}_${hh}-${mi}-${ss}`;
+  };
+
+  const loadDrawings = () => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const saveDrawings = (items) => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  };
+
+  const downloadDataUrl = (dataUrl, filename) => {
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const snapshotCanvasAsJpeg = () => {
+    const out = document.createElement("canvas");
+    out.width = canvas.width;
+    out.height = canvas.height;
+    const octx = out.getContext("2d");
+    octx.fillStyle = "#ffffff";
+    octx.fillRect(0, 0, out.width, out.height);
+    octx.drawImage(canvas, 0, 0);
+    return out;
+  };
+
+  const renderStrokes = (strokes) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawing = false;
+    strokes.forEach((data) => {
+      if (!data) return;
+      if (data.type === "start") {
+        drawing = true;
+        ctx.beginPath();
+        ctx.moveTo(data.x, data.y);
+        return;
+      }
+      if (data.type === "end") {
+        drawing = false;
+        return;
+      }
+      if (data.type === "draw") {
+        if (!drawing) {
+          drawing = true;
+          ctx.beginPath();
+          ctx.moveTo(data.x, data.y);
+        }
+        ctx.lineTo(data.x, data.y);
+        ctx.stroke();
+      }
+    });
+  };
+
+  onValue(dbRef(db, "strokes"), (snap) => {
+    if (!snap.exists()) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawing = false;
+      currentStrokes = [];
+      return;
+    }
+    const strokes = [];
+    snap.forEach((child) => {
+      const data = child.val();
+      if (data) strokes.push(data);
+    });
+    currentStrokes = strokes;
+    renderStrokes(strokes);
+  });
+
+  onValue(dbRef(db, "clear"), (snap) => {
+    if (!snap.exists()) return;
+    if (!clearInitialized) {
+      clearInitialized = true;
+      return;
+    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawing = false;
+  });
+
+  canvas.addEventListener("pointerdown", (e) => {
+    drawing = true;
+    ctx.beginPath();
+    ctx.moveTo(e.offsetX, e.offsetY);
+    push(dbRef(db, "strokes"), {
+      type: "start",
+      x: e.offsetX,
+      y: e.offsetY,
+      t: Date.now()
+    });
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!drawing) return;
+    ctx.lineTo(e.offsetX, e.offsetY);
+    ctx.stroke();
+
+    push(dbRef(db, "strokes"), {
+      type: "draw",
+      x: e.offsetX,
+      y: e.offsetY,
+      t: Date.now()
+    });
+  });
+
+  const endStroke = () => {
+    if (!drawing) return;
+    drawing = false;
+    push(dbRef(db, "strokes"), { type: "end", t: Date.now() });
+  };
+
+  canvas.addEventListener("pointerup", endStroke);
+  canvas.addEventListener("pointerleave", endStroke);
+
+  const uploadCanvas = async () => {
+    const ts = Date.now();
+    const snapshot = snapshotCanvasAsJpeg();
+    const blob = await new Promise((resolve) => {
+      snapshot.toBlob((b) => resolve(b), "image/jpeg", 0.92);
+    });
+    if (!blob) return;
+
+    const name = `${formatTimestamp(ts)}.jpg`;
+    const dataUrl = snapshot.toDataURL("image/jpeg", 0.92);
+    const items = loadDrawings();
+    items.unshift({
+      id: String(ts),
+      name,
+      createdAt: ts,
+      dataUrl
+    });
+    saveDrawings(items);
+    downloadDataUrl(dataUrl, name);
+
+    try {
+      const drawingName = formatTimestamp(ts);
+      const strokes = currentStrokes.length ? currentStrokes : [];
+      await push(dbRef(db, "drawings"), {
+        name: drawingName,
+        createdAt: ts,
+        width: canvas.width,
+        height: canvas.height,
+        strokes
+      });
+    } catch (err) {
+      console.warn("Cloud save failed, saved locally instead.", err);
+    }
+  };
+
+  clearBtn.addEventListener("click", async () => {
+    await uploadCanvas();
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    await set(dbRef(db, "strokes"), null);
+    await set(dbRef(db, "clear"), Date.now());
+  });
+</script>
+</body>
+</html>

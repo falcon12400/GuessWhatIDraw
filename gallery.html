@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <title>Gallery</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; background: #fafafa; }
+    header { padding: 16px 20px; background: #f1f1f1; border-bottom: 1px solid #ddd; }
+    main { max-width: 980px; margin: 0 auto; padding: 20px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+    .card { background: #fff; border: 1px solid #ddd; padding: 12px; border-radius: 6px; }
+    .thumb { width: 100%; height: 180px; object-fit: contain; border: 1px solid #eee; background: #fff; }
+    .name { margin-top: 8px; font-size: 14px; color: #333; }
+    .meta { margin-top: 4px; font-size: 12px; color: #666; }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    .btn { padding: 6px 10px; border: 1px solid #aaa; background: #f5f5f5; cursor: pointer; }
+    .empty { color: #777; text-align: center; padding: 40px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="draw.html">回到繪圖</a>
+  </header>
+  <main>
+    <div id="list" class="grid"></div>
+    <div id="empty" class="empty" hidden>目前沒有儲存的圖片</div>
+  </main>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js";
+  import { getDatabase, ref as dbRef, onValue, update, remove } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-database.js";
+
+  // TODO: 換成你的 Firebase config
+  const firebaseConfig = {
+    apiKey: "YOUR_API_KEY",
+    authDomain: "YOUR_PROJECT.firebaseapp.com",
+    databaseURL: "https://smartfunyearendparty-default-rtdb.firebaseio.com",
+    projectId: "YOUR_PROJECT",
+    storageBucket: "YOUR_PROJECT.appspot.com",
+    messagingSenderId: "YOUR_SENDER_ID",
+    appId: "YOUR_APP_ID"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getDatabase(app);
+
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const formatTimestamp = (ts) => {
+    const d = new Date(ts);
+    const yyyy = d.getFullYear();
+    const mm = pad2(d.getMonth() + 1);
+    const dd = pad2(d.getDate());
+    const hh = pad2(d.getHours());
+    const mi = pad2(d.getMinutes());
+    const ss = pad2(d.getSeconds());
+    return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
+  };
+
+  const listEl = document.getElementById("list");
+  const emptyEl = document.getElementById("empty");
+
+  const drawStrokes = (ctx, strokes) => {
+    let drawing = false;
+    strokes.forEach((data) => {
+      if (!data) return;
+      if (data.type === "start") {
+        drawing = true;
+        ctx.beginPath();
+        ctx.moveTo(data.x, data.y);
+        return;
+      }
+      if (data.type === "end") {
+        drawing = false;
+        return;
+      }
+      if (data.type === "draw") {
+        if (!drawing) {
+          drawing = true;
+          ctx.beginPath();
+          ctx.moveTo(data.x, data.y);
+        }
+        ctx.lineTo(data.x, data.y);
+        ctx.stroke();
+      }
+    });
+  };
+
+  const render = (items) => {
+    listEl.innerHTML = "";
+    emptyEl.hidden = items.length !== 0;
+
+    items.forEach((item) => {
+      const card = document.createElement("div");
+      card.className = "card";
+
+      const canvas = document.createElement("canvas");
+      canvas.className = "thumb";
+      canvas.width = item.width || 800;
+      canvas.height = item.height || 500;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      drawStrokes(ctx, item.strokes || []);
+
+      const row = document.createElement("div");
+      row.className = "row";
+
+      const nameLine = document.createElement("div");
+      nameLine.className = "name";
+      nameLine.textContent = item.name || "未命名";
+
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = `建立時間: ${formatTimestamp(item.createdAt)}`;
+
+      const renameBtn = document.createElement("button");
+      renameBtn.className = "btn";
+      renameBtn.textContent = "重新命名";
+      renameBtn.addEventListener("click", async () => {
+        const nextName = prompt("新的名稱", item.name || "");
+        if (!nextName) return;
+        await update(dbRef(db, `drawings/${item.id}`), { name: nextName.trim() });
+      });
+
+      const downloadBtn = document.createElement("button");
+      downloadBtn.className = "btn";
+      downloadBtn.textContent = "下載";
+      downloadBtn.addEventListener("click", () => {
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+        const a = document.createElement("a");
+        a.href = dataUrl;
+        a.download = `${item.name || "drawing"}.jpg`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      });
+
+      const deleteBtn = document.createElement("button");
+      deleteBtn.className = "btn";
+      deleteBtn.textContent = "刪除";
+      deleteBtn.addEventListener("click", async () => {
+        await remove(dbRef(db, `drawings/${item.id}`));
+      });
+
+      row.appendChild(renameBtn);
+      row.appendChild(downloadBtn);
+      row.appendChild(deleteBtn);
+
+      card.appendChild(canvas);
+      card.appendChild(nameLine);
+      card.appendChild(meta);
+      card.appendChild(row);
+      listEl.appendChild(card);
+    });
+  };
+
+  onValue(dbRef(db, "drawings"), (snap) => {
+    if (!snap.exists()) {
+      render([]);
+      return;
+    }
+    const items = [];
+    snap.forEach((child) => {
+      const data = child.val();
+      if (!data) return;
+      items.push({
+        id: child.key,
+        name: data.name,
+        createdAt: data.createdAt,
+        width: data.width,
+        height: data.height,
+        strokes: data.strokes || []
+      });
+    });
+    items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    render(items);
+  });
+</script>
+</body>
+</html>

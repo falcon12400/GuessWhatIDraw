@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <title>View</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    canvas { border: 1px solid #ccc; display: block; margin: 20px auto; }
+    .hint { text-align: center; color: #666; }
+  </style>
+</head>
+<body>
+<canvas id="c" width="800" height="500"></canvas>
+<div class="hint">即時觀看畫面</div>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js";
+  import { getDatabase, ref, onValue } from "https://www.gstatic.com/firebasejs/12.7.0/firebase-database.js";
+
+  // TODO: 換成你的 Firebase config
+  const firebaseConfig = {
+    apiKey: "YOUR_API_KEY",
+    authDomain: "YOUR_PROJECT.firebaseapp.com",
+    databaseURL: "https://smartfunyearendparty-default-rtdb.firebaseio.com",
+    projectId: "YOUR_PROJECT",
+    storageBucket: "YOUR_PROJECT.appspot.com",
+    messagingSenderId: "YOUR_SENDER_ID",
+    appId: "YOUR_APP_ID"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getDatabase(app);
+
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+  let drawing = false;
+  let clearInitialized = false;
+
+  const renderStrokes = (snap) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawing = false;
+    snap.forEach((child) => {
+      const data = child.val();
+      if (!data) return;
+      if (data.type === "start") {
+        drawing = true;
+        ctx.beginPath();
+        ctx.moveTo(data.x, data.y);
+        return;
+      }
+      if (data.type === "end") {
+        drawing = false;
+        return;
+      }
+      if (data.type === "draw") {
+        if (!drawing) {
+          drawing = true;
+          ctx.beginPath();
+          ctx.moveTo(data.x, data.y);
+        }
+        ctx.lineTo(data.x, data.y);
+        ctx.stroke();
+      }
+    });
+  };
+
+  onValue(ref(db, "strokes"), (snap) => {
+    if (!snap.exists()) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawing = false;
+      return;
+    }
+    renderStrokes(snap);
+  });
+
+  onValue(ref(db, "clear"), (snap) => {
+    if (!snap.exists()) return;
+    if (!clearInitialized) {
+      clearInitialized = true;
+      return;
+    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawing = false;
+  });
+</script>
+</body>
+</html>
